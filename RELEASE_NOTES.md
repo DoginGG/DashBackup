@@ -1,5 +1,8 @@
-## 0.10.1 – Date Filter
-- Wybór dnia lub zakresu dat, także dzisiaj, wczoraj, ostatnie 3 lub 7 dni.
-- Daty nagrań VIOFO odczytywane z nazw plików; dla innych plików data modyfikacji.
-- Pytanie o daty przy podłączeniu karty (można wyłączyć dla pełnej automatyzacji).
-- Ponowienie częściowego backupu wybranego okresu, zachowanie limitu pamięci, historii i archiwum.
+## 0.10.2 – Smart Backup & Preview
+- Podgląd wybranego zakresu, liczby i rozmiaru nagrań oraz dostępnego limitu pamięci.
+- Statystyki karty i kategorie nagrań VIOFO, odtwarzanie bez kopiowania.
+- Trwały rejestr kopii weryfikowanych SHA-256; opcjonalne pomijanie usuniętych kopii lokalnych.
+- Eksport raportu diagnostycznego TXT.
+- Opcjonalne powiadomienia systemowe o aktualizacjach sprawdzanych w aplikacji.
+- Automatyczne uruchamianie wydania po zmianie pliku wersji na main.
+
