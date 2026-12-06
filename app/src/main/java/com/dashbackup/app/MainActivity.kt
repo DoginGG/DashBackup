@@ -47,6 +47,8 @@ import android.provider.Settings
 import android.text.format.Formatter
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -525,13 +527,20 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
         val modified = file.lastModified()
         var sourceHash: ByteArray? = null
         // Explicit opt-in: compare full source hash against verified historical copy.
-        val known = if (dateRange.skipRemoved) ledgerHash(cache, file) else null
+        val historicalHash = ledgerHash(cache, file)
+        val known = if (dateRange.skipRemoved) historicalHash else null
         if (known != null) {
             sourceHash = sha256(file) { checkMounted() }
             check(file.length() == size && file.lastModified() == modified) { "Plik zmienił się podczas weryfikacji rejestru." }
             if (sourceHash.toHex() == known) {
                 skipped++
                 scanned++
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastScanReport >= 150 || scanned == files.size) {
+                    report(BackupState("scanning", "Sprawdzono $scanned / ${files.size}", skipped = skipped,
+                        elapsedMs = now - sessionStarted, scannedFiles = scanned, cachedSkipped = fastSkipped, modeLabel = mode.label))
+                    lastScanReport = now
+                }
                 continue
             }
         }
@@ -548,7 +557,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
                 break
             }
             if (candidate.isFile && candidate.length() == size) {
-                if (matchesVerified(cache, file, candidate, mode)) {
+                if (historicalHash != null && matchesVerified(cache, file, candidate, mode)) {
                     check(file.isFile && file.length() == size && file.lastModified() == modified) { "Plik zmienił się podczas sprawdzania: ${file.name}" }
                     fastSkipped++
                     skipped++
@@ -762,6 +771,13 @@ private fun DashBackupScreen(context: Context) {
     var dateCard by remember { mutableStateOf<CardInfo?>(null) }
     var previewRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
     var notifications by remember { mutableStateOf(preferences.getBoolean("notify_updates_v102", false)) }
+    val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && notifications) availableUpdate?.let { runCatching { notifyUpdate(context, it, preferences) } }
+        if (!granted) {
+            notifications = false
+            preferences.edit().putBoolean("notify_updates_v102", false).apply()
+        }
+    }
     var diagnosticMessage by remember { mutableStateOf<String?>(null) }
     var pendingDateRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
     var lastRange by remember { mutableStateOf(RecordingRange.ALL) }
@@ -1031,7 +1047,7 @@ private fun DashBackupScreen(context: Context) {
                                 Switch(checked = notifications, onCheckedChange = {
                                     notifications = it
                                     preferences.edit().putBoolean("notify_updates_v102", it).apply()
-                                    if (it && Build.VERSION.SDK_INT >= 33) (context as? ComponentActivity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 102)
+                                    if (it && Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) requestNotifications.launch("android.permission.POST_NOTIFICATIONS")
                                 })
                             }
                             Text("Sprawdzanie po uruchomieniu aplikacji i po backupie; bez stałej usługi w tle.", fontSize = 12.sp)
@@ -1255,7 +1271,14 @@ private fun DashBackupScreen(context: Context) {
                 load = {
                     val root = backupScope.source(File(card.path))
                     check(isCardMounted(context, card)) { "Karta nie jest dostępna." }
-                    scanFiles(root, checkSource = { if (!isCardMounted(context, card)) throw SourceDisconnected() },
+                    var lastCheck = 0L
+                    scanFiles(root, checkSource = {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastCheck >= 250) {
+                            if (!isCardMounted(context, card)) throw SourceDisconnected()
+                            lastCheck = now
+                        }
+                    },
                         include = { backupScope.includes(it) }).map { file ->
                         PreviewEntry(file, file.relativeTo(root).invariantSeparatorsPath, file.length(), file.lastModified(), isVideo(file), ledgerHash(cache, file) != null)
                     }.sortedByDescending { it.time }
