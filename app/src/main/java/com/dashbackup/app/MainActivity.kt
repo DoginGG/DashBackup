@@ -465,7 +465,7 @@ private class SourceDisconnected : java.io.IOException("Karta została odłączo
 
 private suspend fun runBackup(source: File, destination: File, cache: SharedPreferences, mode: VerifyMode,
                               sourceAvailable: () -> Boolean, backupScope: BackupScope? = null,
-                              reserveBytes: Long, order: CopyOrder, report: suspend (BackupState) -> Unit) {
+                              reserveBytes: Long, order: CopyOrder, dateRange: RecordingRange, report: suspend (BackupState) -> Unit) {
     val sessionStarted = SystemClock.elapsedRealtime()
     var lastMountCheck = -1000L
     fun checkMounted(force: Boolean = false) {
@@ -481,9 +481,9 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
           !source.canonicalFile.toPath().startsWith(destination.canonicalFile.toPath())) { "Foldery kopii muszą być rozłączne." }
     ensureDirectory(destination)
     report(BackupState("scanning", "Sprawdzanie plików…", modeLabel = mode.label))
-    val directories = if (backupScope == BackupScope.ALL) mutableListOf<File>() else null
+    val directories = if (backupScope == BackupScope.ALL && dateRange.isAll) mutableListOf<File>() else null
     val files = scanFiles(source, checkSource = { checkMounted() },
-        include = { backupScope?.includes(it) ?: true }, directories = directories)
+        include = { (backupScope?.includes(it) ?: true) && dateRange.includes(it.name, it.lastModified()) }, directories = directories)
         .sortedWith(compareBy<File> { if (order == CopyOrder.OLDEST) recordingTime(it.name, it.lastModified()) else -recordingTime(it.name, it.lastModified()) }.thenBy { priority(it, source) }.thenBy { it.relativeTo(source).invariantSeparatorsPath })
     // Never let an input path collide with a reserved work directory or file.
     check((files + directories.orEmpty()).none { entry ->
@@ -743,6 +743,10 @@ private fun DashBackupScreen(context: Context) {
     var updateBusy by remember { mutableStateOf(false) }
     var updateRepo by remember { mutableStateOf(preferences.getString("update_repo_v10", "") ?: "") }
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
+    var askDates by remember { mutableStateOf(preferences.getBoolean("ask_dates_v101", true)) }
+    var dateCard by remember { mutableStateOf<CardInfo?>(null) }
+    var pendingDateRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
+    var lastRange by remember { mutableStateOf(RecordingRange.ALL) }
     var showSettings by remember { mutableStateOf(false) }
     var attempted by remember { mutableStateOf<String?>(null) }
     var realSession by remember { mutableStateOf<String?>(null) }
@@ -771,7 +775,7 @@ private fun DashBackupScreen(context: Context) {
     var testingSignal by remember { mutableStateOf(false) }
     var pendingSimulation by remember { mutableStateOf(false) }
     var keepAwakeIdle by remember { mutableStateOf(preferences.getBoolean("keep_awake_idle_v9", false)) }
-    val dialogsOpen = showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
+    val dialogsOpen = dateCard != null || showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
     DisposableEffect(running, keepAwakeIdle) {
         val window = (context as? ComponentActivity)?.window
         if (running || keepAwakeIdle) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -809,7 +813,13 @@ private fun DashBackupScreen(context: Context) {
         saveHistory(preferences, history)
     }
 
-    fun startBackup(card: CardInfo? = null) {
+    fun chooseDates(card: CardInfo) {
+        if (running || testingSignal || dialogsOpen || !permission || cards.size != 1 || !backupScope.accepts(card)) return
+        attempted = card.key
+        dateCard = card
+    }
+
+    fun startBackup(card: CardInfo? = null, dateRange: RecordingRange = RecordingRange.ALL) {
         if (running || testingSignal || dialogsOpen || !permission) return
         if (card != null && (!backupScope.accepts(card) || cards.size != 1)) return
         val selectedReserve = reserveGb * 1_000_000_000L
@@ -827,9 +837,10 @@ private fun DashBackupScreen(context: Context) {
         running = true
         cancelling = false
         lastWasTest = card == null
+        lastRange = dateRange
         realSession = card?.key
         if (card != null) attempted = card.key
-        status = BackupState("scanning", "Sprawdzanie plików…", modeLabel = selectedMode.label, scopeLabel = selectedScope.label)
+        status = BackupState("scanning", "Sprawdzanie plików…", modeLabel = selectedMode.label, scopeLabel = "${selectedScope.label} • ${dateRange.label}")
         backupJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 withContext(Dispatchers.IO) {
@@ -849,8 +860,8 @@ private fun DashBackupScreen(context: Context) {
                         check(destination.canonicalFile == destination.absoluteFile) { "Nieprawidłowy folder docelowy." }
                         available = { !physicalDisconnected.get() && isCardMounted(context, card) && source.isDirectory }
                     }
-                    runBackup(source, destination, cache, selectedMode, available, if (card == null) null else selectedScope, selectedReserve, selectedOrder) { next ->
-                        withContext(Dispatchers.Main.immediate) { status = next.copy(scopeLabel = selectedScope.label) }
+                    runBackup(source, destination, cache, selectedMode, available, if (card == null) null else selectedScope, selectedReserve, selectedOrder, dateRange) { next ->
+                        withContext(Dispatchers.Main.immediate) { status = next.copy(scopeLabel = "${selectedScope.label} • ${dateRange.label}") }
                     }
                 }
                 val result = status
@@ -895,7 +906,7 @@ private fun DashBackupScreen(context: Context) {
     }
     // Trigger once per observed mount; never automatically retry a failed backup while mounted.
     val eligible = cards.singleOrNull()?.takeIf { backupScope.accepts(it) }
-    LaunchedEffect(cards.map { it.key }, eligible?.key, permission, running, auto, detectionError, dialogsOpen, testingSignal, backupScope) {
+    LaunchedEffect(cards.map { it.key }, eligible?.key, permission, running, auto, detectionError, dialogsOpen, testingSignal, backupScope, askDates, pendingDateRequest) {
         if (!permission || detectionError != null) return@LaunchedEffect
         if (attempted != null && cards.none { it.key == attempted }) {
             attempted = null
@@ -904,7 +915,21 @@ private fun DashBackupScreen(context: Context) {
             realSession = null
             // Keep the last result visible until the next backup starts.
         }
-        if (auto && !running && !dialogsOpen && !testingSignal && eligible != null && attempted != eligible.key) startBackup(eligible)
+        if (auto && !running && !dialogsOpen && !testingSignal && eligible != null && attempted != eligible.key && pendingDateRequest == null) {
+            if (askDates) chooseDates(eligible) else startBackup(eligible)
+        }
+    }
+    LaunchedEffect(pendingDateRequest, dialogsOpen, cards.map { it.key }, running) {
+        val request = pendingDateRequest
+        if (request != null && !dialogsOpen && !running) {
+            pendingDateRequest = null
+            val present = cards.singleOrNull()?.takeIf { it.key == request.first.key && backupScope.accepts(it) }
+            if (present != null) startBackup(present, request.second)
+        }
+    }
+    LaunchedEffect(cards.map { it.key }, dateCard) {
+        val selected = dateCard
+        if (selected != null && cards.none { it.key == selected.key }) dateCard = null
     }
     LaunchedEffect(pendingSimulation, dialogsOpen, cards.isEmpty(), running, testingSignal) {
         if (pendingSimulation && !dialogsOpen) {
@@ -1002,6 +1027,13 @@ private fun DashBackupScreen(context: Context) {
                                     preferences.edit().putBoolean("auto_v5", it).apply()
                                 })
                             }
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                            SettingsHeading("Daty nagrań")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Pytaj o zakres dat po podłączeniu karty", modifier = Modifier.weight(1f))
+                                Switch(checked = askDates, onCheckedChange = { askDates = it; preferences.edit().putBoolean("ask_dates_v101", it).apply() })
+                            }
+                            Text("Wyłącz, aby zachować bezobsługowy backup wszystkich nagrań. Zawsze możesz ręcznie wybrać daty na ekranie głównym.", fontSize = 12.sp)
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             SettingsHeading("Sygnały zakończenia")
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1118,7 +1150,7 @@ private fun DashBackupScreen(context: Context) {
                                     cards.size > 1 -> "Pozostaw tylko kartę z kamerki."
                                     eligible == null && (card?.readable != true || card.archiveId == null) -> "Brak dostępu do plików lub identyfikatora karty."
                                     eligible == null -> "Brak struktury DCIM/Movie. Zmień zakres backupu w ustawieniach."
-                                    auto -> "Automatyczny backup rozpocznie się po wykryciu karty."
+                                    auto -> if (askDates) "Wybierz zakres dat, aby rozpocząć backup." else "Automatyczny backup rozpocznie się po wykryciu karty."
                                     else -> "Automatyczny start wyłączony."
                                 }, Blue, R.drawable.ic_db_usb)
                                 if (status.phase in listOf("success", "partial")) {
@@ -1128,7 +1160,13 @@ private fun DashBackupScreen(context: Context) {
                             }
                         }
                         if (permission && eligible != null && !running && (!auto || status.phase in listOf("error", "cancelled", "disconnected", "partial"))) {
-                            Button(modifier = Modifier.fillMaxWidth(), onClick = { startBackup(eligible) }) { Text("Rozpocznij backup karty") }
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                                if (realSession == eligible.key && status.phase in listOf("error", "cancelled", "disconnected", "partial")) startBackup(eligible, lastRange)
+                                else if (askDates) chooseDates(eligible) else startBackup(eligible)
+                            }) { Text(if (realSession == eligible.key && !lastRange.isAll) "Ponów wybrany okres" else "Rozpocznij backup karty") }
+                        }
+                        if (permission && eligible != null && !running) {
+                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { chooseDates(eligible) }) { Text("Wybierz daty nagrań") }
                         }
                         if (detectionError != null && !running) Text(detectionError ?: "", color = Red, fontSize = 12.sp)
                         if (permission && !activePhase) {
@@ -1154,6 +1192,12 @@ private fun DashBackupScreen(context: Context) {
                 NavigationBarItem(selected = showHistory, enabled = permission && !running && !testingSignal, onClick = { showArchive = false; showHistory = true }, icon = { Icon(painterResource(R.drawable.ic_db_history), null, Modifier.size(23.dp)) }, label = { Text("Historia") })
             }
         }
+    }
+    dateCard?.let { selected ->
+        RecordingDateDialog(close = { dateCard = null }, confirm = { range ->
+            pendingDateRequest = selected to range
+            dateCard = null
+        })
     }
     if (showUpdates) UpdateDialog(context, updateRepo, availableUpdate,
         onRepo = { updateRepo = it; preferences.edit().putString("update_repo_v10", it).apply(); availableUpdate = null },
