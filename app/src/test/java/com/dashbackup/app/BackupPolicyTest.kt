@@ -30,4 +30,21 @@ class BackupPolicyTest {
         val day = java.time.LocalDate.of(2026, 11, 27)
         assertTrue(RecordingRange(day, day).includes("2026_1127_123456_00123PFR.MP4", 0))
     }
+    @Test fun categoriesOverlap() {
+        val front = classifyRecording("DCIM/RO/2026_1127_123456_00123F.MP4")
+        assertTrue(front.matches(RecordingKind.FRONT))
+        assertTrue(front.matches(RecordingKind.PROTECTED))
+        assertFalse(front.matches(RecordingKind.REAR))
+        val rear = classifyRecording("DCIM/Movie/2026_1127_123456_00123PR.MP4")
+        assertTrue(rear.matches(RecordingKind.REAR))
+        assertTrue(rear.matches(RecordingKind.PARKING))
+        assertTrue(classifyRecording("Parking/clip.mp4").matches(RecordingKind.PARKING))
+        assertTrue(classifyRecording("Movie/clip.mp4").matches(RecordingKind.UNKNOWN))
+    }
+    @Test fun filteredAllDatesDoNotCopyEmptyDirectories() {
+        assertTrue(RecordingRange.ALL.isAll)
+        assertFalse(RecordingRange.ALL.copy(kind = RecordingKind.REAR).isAll)
+        assertTrue(RecordingRange.ALL.copy(kind = RecordingKind.REAR).includes("clip.mp4", 0))
+        assertFalse(RecordingRange.ALL.skipRemoved)
+    }
 }
