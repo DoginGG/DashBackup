@@ -483,7 +483,8 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
     report(BackupState("scanning", "Sprawdzanie plików…", modeLabel = mode.label))
     val directories = if (backupScope == BackupScope.ALL && dateRange.isAll) mutableListOf<File>() else null
     val files = scanFiles(source, checkSource = { checkMounted() },
-        include = { (backupScope?.includes(it) ?: true) && dateRange.includes(it.name, it.lastModified()) }, directories = directories)
+        include = { (backupScope?.includes(it) ?: true) && dateRange.includes(it.name, it.lastModified()) &&
+            (dateRange.kind == RecordingKind.ALL || (isVideo(it) && classifyRecording(it.relativeTo(source).invariantSeparatorsPath).matches(dateRange.kind))) }, directories = directories)
         .sortedWith(compareBy<File> { if (order == CopyOrder.OLDEST) recordingTime(it.name, it.lastModified()) else -recordingTime(it.name, it.lastModified()) }.thenBy { priority(it, source) }.thenBy { it.relativeTo(source).invariantSeparatorsPath })
     // Never let an input path collide with a reserved work directory or file.
     check((files + directories.orEmpty()).none { entry ->
@@ -523,6 +524,17 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
         val size = file.length()
         val modified = file.lastModified()
         var sourceHash: ByteArray? = null
+        // Explicit opt-in: compare full source hash against verified historical copy.
+        val known = if (dateRange.skipRemoved) ledgerHash(cache, file) else null
+        if (known != null) {
+            sourceHash = sha256(file) { checkMounted() }
+            check(file.length() == size && file.lastModified() == modified) { "Plik zmienił się podczas weryfikacji rejestru." }
+            if (sourceHash.toHex() == known) {
+                skipped++
+                scanned++
+                continue
+            }
+        }
         var index = 0
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -548,6 +560,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
                 check(file.length() == size && file.lastModified() == modified && candidate.length() == size && candidate.lastModified() == candidateModified) { "Plik zmienił się podczas sprawdzania: ${file.name}" }
                 if (sourceHash!!.contentEquals(candidateHash)) {
                     rememberVerified(cache, file, candidate, size, modified)
+                    rememberLedger(cache, file, size, modified, sourceHash!!)
                     skipped++
                     break
                 }
@@ -620,7 +633,8 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
             }
             check(fileBytes == item.size && temporary.length() == item.size && item.source.length() == item.size && item.source.lastModified() == item.modified) { "Rozmiar pliku uległ zmianie: ${item.source.name}" }
             progress("verifying", recordingLabel(item.source, source))
-            check(digest.digest().contentEquals(sha256(temporary) { checkMounted() })) { "Błąd weryfikacji: ${item.source.name}" }
+            val verifiedHash = digest.digest()
+            check(verifiedHash.contentEquals(sha256(temporary) { checkMounted() })) { "Błąd weryfikacji: ${item.source.name}" }
             currentCoroutineContext().ensureActive()
             checkMounted(true)
             check(item.source.isFile && item.source.length() == item.size && item.source.lastModified() == item.modified) { "Plik zmienił się podczas weryfikacji: ${item.source.name}" }
@@ -631,6 +645,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
             withContext(NonCancellable) {
                 progress("copying", recordingLabel(item.source, source))
                 rememberVerified(cache, item.source, item.destination, item.size, item.modified)
+                rememberLedger(cache, item.source, item.size, item.modified, verifiedHash)
             }
         } catch (e: java.io.IOException) {
             // A concurrent write may consume the remaining space between check and write.
@@ -745,6 +760,9 @@ private fun DashBackupScreen(context: Context) {
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
     var askDates by remember { mutableStateOf(preferences.getBoolean("ask_dates_v101", true)) }
     var dateCard by remember { mutableStateOf<CardInfo?>(null) }
+    var previewRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
+    var notifications by remember { mutableStateOf(preferences.getBoolean("notify_updates_v102", false)) }
+    var diagnosticMessage by remember { mutableStateOf<String?>(null) }
     var pendingDateRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
     var lastRange by remember { mutableStateOf(RecordingRange.ALL) }
     var showSettings by remember { mutableStateOf(false) }
@@ -775,7 +793,7 @@ private fun DashBackupScreen(context: Context) {
     var testingSignal by remember { mutableStateOf(false) }
     var pendingSimulation by remember { mutableStateOf(false) }
     var keepAwakeIdle by remember { mutableStateOf(preferences.getBoolean("keep_awake_idle_v9", false)) }
-    val dialogsOpen = dateCard != null || showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
+    val dialogsOpen = previewRequest != null || dateCard != null || showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
     DisposableEffect(running, keepAwakeIdle) {
         val window = (context as? ComponentActivity)?.window
         if (running || keepAwakeIdle) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -927,9 +945,10 @@ private fun DashBackupScreen(context: Context) {
             if (present != null) startBackup(present, request.second)
         }
     }
-    LaunchedEffect(cards.map { it.key }, dateCard) {
+    LaunchedEffect(cards.map { it.key }, dateCard, previewRequest) {
         val selected = dateCard
         if (selected != null && cards.none { it.key == selected.key }) dateCard = null
+        if (previewRequest?.first?.key?.let { k -> cards.none { it.key == k } } == true) previewRequest = null
     }
     LaunchedEffect(pendingSimulation, dialogsOpen, cards.isEmpty(), running, testingSignal) {
         if (pendingSimulation && !dialogsOpen) {
@@ -948,6 +967,9 @@ private fun DashBackupScreen(context: Context) {
             catch (e: CancellationException) { throw e }
             catch (_: Exception) { }
         }
+    }
+    LaunchedEffect(availableUpdate?.tag, notifications) {
+        if (notifications) availableUpdate?.let { runCatching { notifyUpdate(context, it, preferences) } }
     }
     val activePhase = status.phase in listOf("scanning", "copying", "verifying")
     val attachedToResult = !lastWasTest && realSession != null && cards.any { it.key == realSession }
@@ -1004,6 +1026,15 @@ private fun DashBackupScreen(context: Context) {
                             SettingsHeading("Aktualizacje")
                             Text("Wersja ${installedVersion(context)} • GitHub Releases", fontSize = 12.sp)
                             TextButton(onClick = { showUpdates = true }) { Text("Sprawdź aktualizacje / konfiguracja") }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Powiadomienia o nowych wersjach", modifier = Modifier.weight(1f))
+                                Switch(checked = notifications, onCheckedChange = {
+                                    notifications = it
+                                    preferences.edit().putBoolean("notify_updates_v102", it).apply()
+                                    if (it && Build.VERSION.SDK_INT >= 33) (context as? ComponentActivity)?.requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 102)
+                                })
+                            }
+                            Text("Sprawdzanie po uruchomieniu aplikacji i po backupie; bez stałej usługi w tle.", fontSize = 12.sp)
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             SettingsHeading("Weryfikacja")
                             VerifyMode.entries.forEach { option ->
@@ -1033,7 +1064,7 @@ private fun DashBackupScreen(context: Context) {
                                 Text("Pytaj o zakres dat po podłączeniu karty", modifier = Modifier.weight(1f))
                                 Switch(checked = askDates, onCheckedChange = { askDates = it; preferences.edit().putBoolean("ask_dates_v101", it).apply() })
                             }
-                            Text("Wyłącz, aby zachować bezobsługowy backup wszystkich nagrań. Zawsze możesz ręcznie wybrać daty na ekranie głównym.", fontSize = 12.sp)
+                            Text("Wyłącz, aby zachować bezobsługowy backup wszystkich nagrań bez podglądu. Zawsze możesz ręcznie wybrać daty, kategorie i podgląd na ekranie głównym.", fontSize = 12.sp)
                             HorizontalDivider(Modifier.padding(vertical = 8.dp))
                             SettingsHeading("Sygnały zakończenia")
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1071,6 +1102,24 @@ private fun DashBackupScreen(context: Context) {
                             }
                             Text("Podczas backupu ekran zawsze pozostaje włączony.", fontSize = 12.sp, color = Color.Gray)
                             TextButton(onClick = { showUsb = true }) { Text("Diagnostyka USB") }
+                            TextButton(onClick = {
+                                scope.launch {
+                                    try {
+                                        val snapshot = status
+                                        val report = withContext(Dispatchers.IO) {
+                                            "DashBackup ${installedVersion(context)}\n" + usbDiagnostics(context) +
+                                            "\nWolne miejsce telefonu: ${Environment.getExternalStorageDirectory().usableSpace} B\n" +
+                                            "Tryb: ${mode.label}; zakres: ${backupScope.label}; rezerwa: $reserveGb GB\n" +
+                                            "Ostatni wynik: ${snapshot.phase}; ${snapshot.copied} kopii; ${snapshot.skipped} pominięto; ${snapshot.message}\n" +
+                                            "Historia (bez nazw kart):\n" + history.take(10).joinToString("\n") { "${Date(it.timestamp)}: ${it.result}, ${it.copied} kopii, ${it.skipped} pominięto" }
+                                        }
+                                        shareDiagnostics(context, report)
+                                    } catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { diagnosticMessage = e.localizedMessage ?: "Nie można udostępnić raportu." }
+                                }
+                            }) { Text("Eksportuj raport diagnostyczny TXT") }
+                            Text("Raport może zawierać ścieżki, identyfikatory karty i ostatni błąd. Sprawdź przed udostępnieniem.", fontSize = 12.sp)
+                            diagnosticMessage?.let { Text(it, color = Red) }
                             if (showTest) {
                                 TextButton(enabled = !running && !testingSignal && cards.isEmpty(), onClick = {
                                     pendingSimulation = true; showSettings = false
@@ -1166,7 +1215,7 @@ private fun DashBackupScreen(context: Context) {
                             }) { Text(if (realSession == eligible.key && !lastRange.isAll) "Ponów wybrany okres" else "Rozpocznij backup karty") }
                         }
                         if (permission && eligible != null && !running) {
-                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { chooseDates(eligible) }) { Text("Wybierz daty nagrań") }
+                            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { chooseDates(eligible) }) { Text("Wybierz daty, typ i podgląd karty") }
                         }
                         if (detectionError != null && !running) Text(detectionError ?: "", color = Red, fontSize = 12.sp)
                         if (permission && !activePhase) {
@@ -1195,9 +1244,26 @@ private fun DashBackupScreen(context: Context) {
     }
     dateCard?.let { selected ->
         RecordingDateDialog(close = { dateCard = null }, confirm = { range ->
-            pendingDateRequest = selected to range
+            previewRequest = selected to range
             dateCard = null
         })
+    }
+    previewRequest?.let { (card, range) ->
+        key(card.key, range) {
+            BackupPreviewDialog(context, range, card.total, card.free, phoneFree ?: 0L,
+                reserveGb * 1_000_000_000L,
+                load = {
+                    val root = backupScope.source(File(card.path))
+                    check(isCardMounted(context, card)) { "Karta nie jest dostępna." }
+                    scanFiles(root, checkSource = { if (!isCardMounted(context, card)) throw SourceDisconnected() },
+                        include = { backupScope.includes(it) }).map { file ->
+                        PreviewEntry(file, file.relativeTo(root).invariantSeparatorsPath, file.length(), file.lastModified(), isVideo(file), ledgerHash(cache, file) != null)
+                    }.sortedByDescending { it.time }
+                }, close = { previewRequest = null }, confirm = { selected ->
+                    pendingDateRequest = card to selected
+                    previewRequest = null
+                })
+        }
     }
     if (showUpdates) UpdateDialog(context, updateRepo, availableUpdate,
         onRepo = { updateRepo = it; preferences.edit().putString("update_repo_v10", it).apply(); availableUpdate = null },
