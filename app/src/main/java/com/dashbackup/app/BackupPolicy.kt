@@ -26,3 +26,16 @@ internal fun filenameTime(name: String): LocalDateTime? = nameTimestamp.find(nam
     runCatching { LocalDateTime.parse(it, timestampParser) }.getOrNull()
 }
 internal fun recordingTime(name: String, modified: Long): Long = filenameTime(name)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: modified
+
+internal data class RecordingRange(val from: java.time.LocalDate?, val to: java.time.LocalDate?) {
+    init { require((from == null && to == null) || (from != null && to != null && !from.isAfter(to))) }
+    val isAll: Boolean get() = from == null
+    val label: String get() = if (isAll) "Wszystkie daty" else if (from == to) "$from" else "$from – $to"
+    fun includes(name: String, modified: Long): Boolean {
+        val first = from ?: return true
+        val last = to ?: return true
+        val date = filenameTime(name)?.toLocalDate() ?: java.time.Instant.ofEpochMilli(modified).atZone(ZoneId.systemDefault()).toLocalDate()
+        return !date.isBefore(first) && !date.isAfter(last)
+    }
+    companion object { val ALL = RecordingRange(null, null) }
+}
