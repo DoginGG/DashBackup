@@ -49,6 +49,6 @@ internal fun RecordingDateDialog(close: () -> Unit, confirm: (RecordingRange) ->
             if (range == null) Text("Data końcowa nie może być wcześniejsza.", color = MaterialTheme.colorScheme.error)
             else Text("Wybrano: ${range.label}")
             Text("Zakres obejmuje oba dni graniczne. VIOFO: data z nazwy pliku, dla innych plików data modyfikacji. Przód i tył są uwzględniane zgodnie z zakresem backupu. Limit pamięci nadal obowiązuje.", style = MaterialTheme.typography.bodySmall)
-        } }, confirmButton = { TextButton(enabled = range != null, onClick = { range?.let(confirm) }) { Text("Rozpocznij backup") } },
+        } }, confirmButton = { TextButton(enabled = range != null, onClick = { range?.let(confirm) }) { Text("Dalej: podgląd") } },
         dismissButton = { TextButton(onClick = close) { Text("Anuluj") } })
 }
