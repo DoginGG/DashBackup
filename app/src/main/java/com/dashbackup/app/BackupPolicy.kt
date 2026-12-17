@@ -27,16 +27,19 @@ internal fun filenameTime(name: String): LocalDateTime? = nameTimestamp.find(nam
 }
 internal fun recordingTime(name: String, modified: Long): Long = filenameTime(name)?.atZone(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: modified
 
-internal data class RecordingRange(val from: java.time.LocalDate?, val to: java.time.LocalDate?, val kind: RecordingKind = RecordingKind.ALL, val skipRemoved: Boolean = false) {
+internal data class RecordingRange(val from: java.time.LocalDate?, val to: java.time.LocalDate?, val kind: RecordingKind = RecordingKind.ALL, val skipRemoved: Boolean = false, val filters: RecordingFilters = RecordingFilters()) {
     init { require((from == null && to == null) || (from != null && to != null && !from.isAfter(to))) }
-    val isAll: Boolean get() = from == null && kind == RecordingKind.ALL
-    val label: String get() = (if (from == null) "Wszystkie daty" else if (from == to) "$from" else "$from – $to") + " • " + kind.label
+    val isAll: Boolean get() = from == null && kind == RecordingKind.ALL && filters.isAll
+    val label: String get() = (if (from == null) "Wszystkie daty" else if (from == to) "$from" else "$from – $to") + " • " + (if (filters.isAll) kind.label else filters.label)
     fun includes(name: String, modified: Long): Boolean {
         val first = from ?: return true
         val last = to ?: return true
         val date = filenameTime(name)?.toLocalDate() ?: java.time.Instant.ofEpochMilli(modified).atZone(ZoneId.systemDefault()).toLocalDate()
         return !date.isBefore(first) && !date.isAfter(last)
     }
+    fun accepts(relative: String, video: Boolean): Boolean =
+        if (!video) kind == RecordingKind.ALL && filters.isAll
+        else classifyRecording(relative).let { it.matches(kind) && filters.matches(it) }
     companion object { val ALL = RecordingRange(null, null) }
 }
 
@@ -61,3 +64,39 @@ internal fun classifyRecording(relative: String): RecordingCategory {
         parts.dropLast(1).any { it.equals("Parking", true) } || match?.groupValues?.get(1)?.equals("P", true) == true,
         parts.dropLast(1).any { it.equals("RO", true) || it.equals("Emergency", true) || it.equals("Event", true) })
 }
+
+internal enum class CameraChoice(val label: String) {
+    FRONT("Przednia"), REAR("Tylna"), INSIDE("Wewnętrzna"), OTHER("Nieznana")
+}
+internal enum class ModeChoice(val label: String) {
+    NORMAL("Normalne"), PARKING("Parkingowe"), EVENT("Awaryjne / zabezpieczone")
+}
+internal data class RecordingFilters(
+    val cameras: Set<CameraChoice> = CameraChoice.entries.toSet(),
+    val modes: Set<ModeChoice> = ModeChoice.entries.toSet()
+) {
+    val isAll get() = cameras.size == CameraChoice.entries.size && modes.size == ModeChoice.entries.size
+    val valid get() = cameras.isNotEmpty() && modes.isNotEmpty()
+    val label get() = cameras.joinToString { it.label } + " / " + modes.joinToString { it.label }
+    fun matches(category: RecordingCategory): Boolean {
+        val camera = when (category.camera) {
+            "F" -> CameraChoice.FRONT
+            "R" -> CameraChoice.REAR
+            "I" -> CameraChoice.INSIDE
+            else -> CameraChoice.OTHER
+        }
+        val mode = when {
+            category.protected -> ModeChoice.EVENT
+            category.parking -> ModeChoice.PARKING
+            else -> ModeChoice.NORMAL
+        }
+        return camera in cameras && mode in modes
+    }
+}
+internal enum class CopyTarget { SD, PHONE }
+internal fun chooseTarget(size: Long, sdFree: Long, phoneFree: Long, sdReserve: Long, phoneReserve: Long): CopyTarget? =
+    when {
+        fitsInStorage(size, sdFree, sdReserve) -> CopyTarget.SD
+        fitsInStorage(size, phoneFree, phoneReserve) -> CopyTarget.PHONE
+        else -> null
+    }
