@@ -44,16 +44,17 @@ internal data class RecordingRange(val from: java.time.LocalDate?, val to: java.
 }
 
 internal enum class RecordingKind(val label: String) {
-    ALL("Wszystkie"), FRONT("Przednia"), REAR("Tylna"), PARKING("Parkingowe"), PROTECTED("Awaryjne / zabezpieczone"), UNKNOWN("Pozostałe")
+    ALL("Wszystkie"), FRONT("Przednia"), REAR("Tylna"), INSIDE("Wewnętrzna"), PARKING("Parkingowe"), PROTECTED("Awaryjne / zabezpieczone"), UNKNOWN("Pozostałe")
 }
 internal data class RecordingCategory(val camera: String?, val parking: Boolean, val protected: Boolean) {
     fun matches(kind: RecordingKind): Boolean = when (kind) {
         RecordingKind.ALL -> true
         RecordingKind.FRONT -> camera == "F"
         RecordingKind.REAR -> camera == "R"
+        RecordingKind.INSIDE -> camera == "I"
         RecordingKind.PARKING -> parking
         RecordingKind.PROTECTED -> protected
-        RecordingKind.UNKNOWN -> camera != "F" && camera != "R" && !parking && !protected
+        RecordingKind.UNKNOWN -> camera == null && !parking && !protected
     }
 }
 private val categoryName = Regex("^\\d{4}_\\d{4}_\\d{6}_(?:\\d+)?(P?)([FRI])\\.[^.]+$", RegexOption.IGNORE_CASE)
