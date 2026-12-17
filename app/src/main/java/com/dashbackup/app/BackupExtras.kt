@@ -44,10 +44,12 @@ internal fun ledgerHash(cache: SharedPreferences, source: File): String? {
         parts[1].toLongOrNull() != source.lastModified()) return null
     return parts[2].takeIf { it.matches(Regex("[a-f0-9]{64}")) }
 }
-internal fun rememberLedger(cache: SharedPreferences, source: File, size: Long, modified: Long, hash: ByteArray) {
+internal fun rememberLedger(cache: SharedPreferences, source: File, size: Long, modified: Long, hash: ByteArray, destination: File? = null) {
     val hex = hash.joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 255) }
     if (source.isFile && source.length() == size && source.lastModified() == modified) {
-        check(cache.edit().putString(ledgerKey(source), "$size:$modified:$hex").commit()) { "Nie zapisano rejestru kopii." }
+        val edit = cache.edit().putString(ledgerKey(source), "$size:$modified:$hex")
+        if (destination != null) edit.putString(ledgerKey(source) + ":location", destination.absolutePath)
+        check(edit.commit()) { "Nie zapisano rejestru kopii." }
     }
 }
 internal data class PreviewEntry(val file: File, val relative: String, val size: Long, val modified: Long,
@@ -55,7 +57,7 @@ internal data class PreviewEntry(val file: File, val relative: String, val size:
     val category get() = classifyRecording(relative)
     val time get() = recordingTime(file.name, modified)
     fun matches(range: RecordingRange): Boolean =
-        range.includes(file.name, modified) && (range.kind == RecordingKind.ALL || (video && category.matches(range.kind)))
+        range.includes(file.name, modified) && range.accepts(relative, video)
 }
 internal fun previewDate(time: Long): String = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
@@ -65,7 +67,7 @@ internal fun BackupPreviewDialog(context: Context, initial: RecordingRange, tota
     confirm: (RecordingRange) -> Unit) {
     var rows by remember { mutableStateOf<List<PreviewEntry>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var kind by remember { mutableStateOf(initial.kind) }
+    var filters by remember { mutableStateOf(initial.filters) }
     var skipRemoved by remember { mutableStateOf(initial.skipRemoved) }
     var page by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf<PreviewEntry?>(null) }
@@ -74,7 +76,7 @@ internal fun BackupPreviewDialog(context: Context, initial: RecordingRange, tota
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.localizedMessage ?: "Nie można odczytać karty." }
     }
-    val selection = initial.copy(kind = kind, skipRemoved = skipRemoved)
+    val selection = initial.copy(kind = RecordingKind.ALL, skipRemoved = skipRemoved, filters = filters)
     val selected = remember(rows, selection) { rows.orEmpty().filter { it.matches(selection) } }
     val videos = remember(rows) { rows.orEmpty().filter { it.video } }
     val selectedVideos = remember(selected) { selected.filter { it.video } }
@@ -100,13 +102,7 @@ internal fun BackupPreviewDialog(context: Context, initial: RecordingRange, tota
                     Text("${k.label}: ${videos.count { it.category.matches(k) }}", style = MaterialTheme.typography.bodySmall)
                 }
                 HorizontalDivider()
-                Text("Typ nagrań")
-                RecordingKind.entries.forEach { option ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = kind == option, onClick = { kind = option; page = 0 })
-                        Text(option.label)
-                    }
-                }
+                RecordingFilterControls(filters) { filters = it; page = 0 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Pomijaj wcześniej zweryfikowane, nawet jeśli usunięto z telefonu", modifier = Modifier.weight(1f))
                     Switch(checked = skipRemoved, onCheckedChange = { skipRemoved = it })
@@ -134,7 +130,7 @@ internal fun BackupPreviewDialog(context: Context, initial: RecordingRange, tota
                     }
                 }
             }
-        } }, confirmButton = { TextButton(enabled = rows != null && selected.isNotEmpty() && playing == null, onClick = { confirm(selection) }) { Text("Rozpocznij backup") } },
+        } }, confirmButton = { TextButton(enabled = rows != null && filters.valid && selected.isNotEmpty() && playing == null, onClick = { confirm(selection) }) { Text("Rozpocznij backup") } },
         dismissButton = { TextButton(onClick = close) { Text("Anuluj") } })
     playing?.let { entry -> CardVideoDialog(entry.file) { playing = null } }
 }
@@ -183,4 +179,27 @@ internal fun notifyUpdate(context: Context, release: ReleaseUpdate, preferences:
         .setContentTitle("DashBackup: dostępna aktualizacja").setContentText(release.tag)
         .setContentIntent(launch).setAutoCancel(true).build())
     preferences.edit().putString("notified_release_v102", release.tag).apply()
+}
+
+@Composable
+internal fun RecordingFilterControls(filters: RecordingFilters, change: (RecordingFilters) -> Unit) {
+    Text("Kamery")
+    CameraChoice.entries.forEach { item ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = item in filters.cameras, onCheckedChange = { checked ->
+                change(filters.copy(cameras = if (checked) filters.cameras + item else filters.cameras - item))
+            })
+            Text(item.label)
+        }
+    }
+    Text("Rodzaje nagrań")
+    ModeChoice.entries.forEach { item ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = item in filters.modes, onCheckedChange = { checked ->
+                change(filters.copy(modes = if (checked) filters.modes + item else filters.modes - item))
+            })
+            Text(item.label)
+        }
+    }
+    if (!filters.valid) Text("Wybierz co najmniej jedną kamerę i jeden rodzaj.", color = MaterialTheme.colorScheme.error)
 }
