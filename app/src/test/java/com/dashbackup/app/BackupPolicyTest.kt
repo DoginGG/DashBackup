@@ -47,4 +47,24 @@ class BackupPolicyTest {
         assertTrue(RecordingRange.ALL.copy(kind = RecordingKind.REAR).includes("clip.mp4", 0))
         assertFalse(RecordingRange.ALL.skipRemoved)
     }
+    @Test fun insideOnlyExcludesFrontAndRear() {
+        val filter = RecordingFilters(cameras = setOf(CameraChoice.INSIDE))
+        assertTrue(filter.matches(classifyRecording("Movie/2026_1127_123456_00123I.MP4")))
+        assertTrue(filter.matches(classifyRecording("Movie/2026_1127_123456_00123PI.MP4")))
+        assertFalse(filter.matches(classifyRecording("Movie/2026_1127_123456_00123F.MP4")))
+        assertFalse(filter.matches(classifyRecording("Movie/2026_1127_123456_00123R.MP4")))
+    }
+    @Test fun camerasAndModesAreIndependent() {
+        val filter = RecordingFilters(setOf(CameraChoice.FRONT, CameraChoice.INSIDE), setOf(ModeChoice.EVENT))
+        assertTrue(filter.matches(classifyRecording("RO/2026_1127_123456_00123I.MP4")))
+        assertFalse(filter.matches(classifyRecording("Movie/2026_1127_123456_00123I.MP4")))
+        assertFalse(filter.matches(classifyRecording("RO/2026_1127_123456_00123R.MP4")))
+        assertFalse(RecordingRange.ALL.copy(filters = filter).accepts("photo.jpg", false))
+    }
+    @Test fun preferSdAndFallBackToPhone() {
+        assertEquals(CopyTarget.SD, chooseTarget(50, 60, 100, 10, 10))
+        assertEquals(CopyTarget.PHONE, chooseTarget(51, 60, 100, 10, 10))
+        assertNull(chooseTarget(91, 60, 100, 10, 10))
+        assertEquals(CopyTarget.SD, chooseTarget(5, 15, 20, 10, 10))
+    }
 }
