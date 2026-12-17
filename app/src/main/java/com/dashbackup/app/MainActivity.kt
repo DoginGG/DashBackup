@@ -105,7 +105,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class CardInfo(
+internal data class CardInfo(
     val name: String, val path: String, val total: Long, val free: Long,
     val readable: Boolean, val uuid: String?, val viofoLayout: Boolean
 ) {
@@ -120,7 +120,7 @@ private enum class VerifyMode(val label: String, val description: String) {
 }
 
 private val videoExtensions = setOf("mp4", "mov", "avi", "mkv", "ts", "mts", "m2ts", "m4v", "webm", "3gp", "3g2", "mpg", "mpeg", "wmv", "asf", "flv", "vob", "mjpeg", "h264", "h265", "hevc", "dav")
-private fun isVideo(file: File): Boolean = file.extension.lowercase(Locale.ROOT) in videoExtensions
+internal fun isVideo(file: File): Boolean = file.extension.lowercase(Locale.ROOT) in videoExtensions
 
 private enum class BackupScope(val label: String, val description: String) {
     VIOFO("VIOFO", "Cały folder DCIM. Wymaga DCIM/Movie."),
@@ -147,7 +147,7 @@ private fun detectCards(context: Context): List<CardInfo> {
     }
 }
 
-private fun isCardMounted(context: Context, card: CardInfo): Boolean {
+internal fun isCardMounted(context: Context, card: CardInfo): Boolean {
     val manager = context.getSystemService(StorageManager::class.java)
     return manager.storageVolumes.any { volume ->
         !volume.isPrimary && volume.isRemovable && volume.uuid == card.uuid &&
@@ -323,7 +323,7 @@ private const val DEFAULT_ARCHIVE = "DashBackup/VIOFO"
 
 // Archive folders stay in public Documents on the primary internal storage.
 @Suppress("DEPRECATION")
-private fun archiveRoot(relative: String): File {
+internal fun archiveRoot(relative: String): File {
     val path = relative.trim()
     val parts = path.split('/')
     require(parts.isNotEmpty() && parts.all { it.isNotBlank() && it != "." && it != ".." && it.none { c -> c == '\\' || c == ':' || c.code < 32 } }) {
@@ -394,7 +394,7 @@ private fun ensureDirectory(dir: File) {
     check(dir.isDirectory || dir.mkdirs()) { "Nie można utworzyć folderu: ${dir.name}" }
 }
 
-private suspend fun sha256(file: File, checkSource: () -> Unit = {}): ByteArray {
+internal suspend fun sha256(file: File, checkSource: () -> Unit = {}): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(1024 * 1024)
     file.inputStream().use { input ->
@@ -409,7 +409,7 @@ private suspend fun sha256(file: File, checkSource: () -> Unit = {}): ByteArray 
     return digest.digest()
 }
 
-private suspend fun scanFiles(root: File, archive: Boolean = false, checkSource: () -> Unit = {},
+internal suspend fun scanFiles(root: File, archive: Boolean = false, checkSource: () -> Unit = {},
                               include: (File) -> Boolean = { true }, directories: MutableList<File>? = null): List<File> {
     val result = mutableListOf<File>()
     val pending = ArrayDeque<File>()
@@ -486,7 +486,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
     val directories = if (backupScope == BackupScope.ALL && dateRange.isAll) mutableListOf<File>() else null
     val files = scanFiles(source, checkSource = { checkMounted() },
         include = { (backupScope?.includes(it) ?: true) && dateRange.includes(it.name, it.lastModified()) &&
-            (dateRange.kind == RecordingKind.ALL || (isVideo(it) && classifyRecording(it.relativeTo(source).invariantSeparatorsPath).matches(dateRange.kind))) }, directories = directories)
+            dateRange.accepts(it.relativeTo(source).invariantSeparatorsPath, isVideo(it)) }, directories = directories)
         .sortedWith(compareBy<File> { if (order == CopyOrder.OLDEST) recordingTime(it.name, it.lastModified()) else -recordingTime(it.name, it.lastModified()) }.thenBy { priority(it, source) }.thenBy { it.relativeTo(source).invariantSeparatorsPath })
     // Never let an input path collide with a reserved work directory or file.
     check((files + directories.orEmpty()).none { entry ->
@@ -569,7 +569,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
                 check(file.length() == size && file.lastModified() == modified && candidate.length() == size && candidate.lastModified() == candidateModified) { "Plik zmienił się podczas sprawdzania: ${file.name}" }
                 if (sourceHash!!.contentEquals(candidateHash)) {
                     rememberVerified(cache, file, candidate, size, modified)
-                    rememberLedger(cache, file, size, modified, sourceHash!!)
+                    rememberLedger(cache, file, size, modified, sourceHash!!, candidate)
                     skipped++
                     break
                 }
@@ -654,7 +654,7 @@ private suspend fun runBackup(source: File, destination: File, cache: SharedPref
             withContext(NonCancellable) {
                 progress("copying", recordingLabel(item.source, source))
                 rememberVerified(cache, item.source, item.destination, item.size, item.modified)
-                rememberLedger(cache, item.source, item.size, item.modified, verifiedHash)
+                rememberLedger(cache, item.source, item.size, item.modified, verifiedHash, item.destination)
             }
         } catch (e: java.io.IOException) {
             // A concurrent write may consume the remaining space between check and write.
@@ -769,6 +769,7 @@ private fun DashBackupScreen(context: Context) {
     var availableUpdate by remember { mutableStateOf<ReleaseUpdate?>(null) }
     var askDates by remember { mutableStateOf(preferences.getBoolean("ask_dates_v101", true)) }
     var dateCard by remember { mutableStateOf<CardInfo?>(null) }
+    var showQuickHands by remember { mutableStateOf(false) }
     var previewRequest by remember { mutableStateOf<Pair<CardInfo, RecordingRange>?>(null) }
     var notifications by remember { mutableStateOf(preferences.getBoolean("notify_updates_v102", false)) }
     val requestNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -809,7 +810,7 @@ private fun DashBackupScreen(context: Context) {
     var testingSignal by remember { mutableStateOf(false) }
     var pendingSimulation by remember { mutableStateOf(false) }
     var keepAwakeIdle by remember { mutableStateOf(preferences.getBoolean("keep_awake_idle_v9", false)) }
-    val dialogsOpen = previewRequest != null || dateCard != null || showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
+    val dialogsOpen = showQuickHands || previewRequest != null || dateCard != null || showUpdates || updateBusy || showHistory || showSettings || showArchive || showFolder || showUsb || clearHistoryMode != null
     DisposableEffect(running, keepAwakeIdle) {
         val window = (context as? ComponentActivity)?.window
         if (running || keepAwakeIdle) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1212,7 +1213,7 @@ private fun DashBackupScreen(context: Context) {
                             else -> {
                                 CenterStatus(if (cards.isEmpty()) "Oczekiwanie na kartę" else if (eligible != null) "Karta gotowa" else "Wykryto pamięć wymienną", when {
                                     cards.isEmpty() -> "Podłącz czytnik USB z kartą microSD."
-                                    cards.size > 1 -> "Pozostaw tylko kartę z kamerki."
+                                    cards.size > 1 -> "Do backupu na dwa nośniki wybierz Szybkie rączki."
                                     eligible == null && (card?.readable != true || card.archiveId == null) -> "Brak dostępu do plików lub identyfikatora karty."
                                     eligible == null -> "Brak struktury DCIM/Movie. Zmień zakres backupu w ustawieniach."
                                     auto -> if (askDates) "Wybierz zakres dat, aby rozpocząć backup." else "Automatyczny backup rozpocznie się po wykryciu karty."
@@ -1223,6 +1224,12 @@ private fun DashBackupScreen(context: Context) {
                                     ResultCard(context, status, lastWasTest)
                                 }
                             }
+                        }
+                        if (permission && !running) {
+                            Button(modifier = Modifier.fillMaxWidth(), onClick = {
+                                cards.singleOrNull { it.viofoLayout }?.let { attempted = it.key }
+                                showQuickHands = true
+                            }) { Text("Szybkie rączki • 2 karty + telefon") }
                         }
                         if (permission && eligible != null && !running && (!auto || status.phase in listOf("error", "cancelled", "disconnected", "partial"))) {
                             Button(modifier = Modifier.fillMaxWidth(), onClick = {
@@ -1258,6 +1265,11 @@ private fun DashBackupScreen(context: Context) {
             }
         }
     }
+    if (showQuickHands) QuickHandsDialog(context, cards, preferences, cache, archiveRelative,
+        reserveGb * 1_000_000_000L, copyOrder, close = {
+            cards.singleOrNull { it.viofoLayout }?.let { attempted = it.key }
+            showQuickHands = false
+        })
     dateCard?.let { selected ->
         RecordingDateDialog(close = { dateCard = null }, confirm = { range ->
             previewRequest = selected to range
