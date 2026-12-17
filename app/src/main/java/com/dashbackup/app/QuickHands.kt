@@ -109,6 +109,17 @@ private suspend fun quickBackup(context: Context, sourceCard: CardInfo, targetCa
     // Only directories under the explicit destination roots are created.
     makeDir(sd)
     makeDir(phone)
+    for (root in listOf(sd, phone)) {
+        mounted(true)
+        val staging = checkedChild(root, ".dashbackup-staging")
+        if (staging.exists()) {
+            check(staging.isDirectory && !Files.isSymbolicLink(staging.toPath()))
+            staging.listFiles()?.filter {
+                it.name.matches(Regex("^\\.quickhands--?[0-9]+\\.part$")) &&
+                    it.isFile && !Files.isSymbolicLink(it.toPath())
+            }?.forEach { mounted(); it.delete() }
+        }
+    }
     var p = QuickProgress("scanning", "Skanowanie nagrań…", sdBudget = (sd.usableSpace - SD_RESERVE).coerceAtLeast(0),
         phoneBudget = (phone.usableSpace - reserve).coerceAtLeast(0))
     report(p)
@@ -247,7 +258,7 @@ internal fun QuickHandsDialog(context: Context, cards: List<CardInfo>, prefs: Sh
         val manager = context.getSystemService(StorageManager::class.java)
         val callback = object : StorageManager.StorageVolumeCallback() {
             override fun onStateChanged(volume: StorageVolume) {
-                if (volume.uuid in activeIds.value && volume.state !in listOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)) disconnected.set(true)
+                if (volume.uuid?.let { it in activeIds.value } == true && volume.state !in listOf(Environment.MEDIA_MOUNTED, Environment.MEDIA_MOUNTED_READ_ONLY)) disconnected.set(true)
             }
         }
         val registered = runCatching { manager.registerStorageVolumeCallback(context.mainExecutor, callback) }.isSuccess
@@ -293,11 +304,12 @@ internal fun QuickHandsDialog(context: Context, cards: List<CardInfo>, prefs: Sh
             if (p.phase != "idle") {
                 HorizontalDivider()
                 Text(p.message)
-                Text("Karta SD: ${p.sdFiles} nowych plików • ${size(p.sdBytes)}")
+                Text("Karta SD: ${p.sdFiles} nowych plików • ${size(p.sdBytes)} / ${size(p.sdBudget)} limitu")
                 LinearProgressIndicator(progress = { ((p.sdBytes + if (p.active == CopyTarget.SD) p.currentBytes else 0L).toDouble() / p.sdBudget.coerceAtLeast(1)).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
-                Text("Telefon: ${p.phoneFiles} nowych plików • ${size(p.phoneBytes)}")
+                Text("Telefon: ${p.phoneFiles} nowych plików • ${size(p.phoneBytes)} / ${size(p.phoneBudget)} limitu")
                 LinearProgressIndicator(progress = { ((p.phoneBytes + if (p.active == CopyTarget.PHONE) p.currentBytes else 0L).toDouble() / p.phoneBudget.coerceAtLeast(1)).toFloat().coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
                 Text("Już zweryfikowane: ${p.skipped} • Pozostało: ${p.remaining}/${p.total}")
+                if (p.total > 0) LinearProgressIndicator(progress = { ((p.total - p.remaining).toFloat() / p.total).coerceIn(0f,1f) }, modifier = Modifier.fillMaxWidth())
                 if (p.currentSize > 0) Text("Aktualny plik: ${size(p.currentBytes)} / ${size(p.currentSize)}")
             }
         } }, confirmButton = {
