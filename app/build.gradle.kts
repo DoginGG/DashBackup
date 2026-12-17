@@ -13,8 +13,8 @@ android {
         applicationId = "com.dashbackup.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.10.2"
+        versionCode = 16
+        versionName = "0.11.0"
     }
 
     // CI uses exactly the existing installation's key, never a runner-generated debug key.
